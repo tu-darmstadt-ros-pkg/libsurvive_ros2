@@ -39,9 +39,14 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 
 # Find the core interface library
 include(ExternalProject)
+# The patch step can run again on an existing checkout (e.g. when the patch or this file
+# changes), so it first restores the pristine file and then applies the patch; see patches/
+# for what each patch fixes and why.
 externalproject_add(libsurvive
   GIT_REPOSITORY https://github.com/cntools/libsurvive.git
   GIT_TAG 32cf62c52744fdc32003ef8169e8b81f6f31526b
+  PATCH_COMMAND git checkout -- src/survive_process_gen2.c
+        COMMAND git apply ${CMAKE_CURRENT_SOURCE_DIR}/patches/keep-locked-lighthouse-on-ootx.patch
   CMAKE_ARGS
     -DCMAKE_INSTALL_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/libsurvive-install
     -DCMAKE_BUILD_TYPE=Release

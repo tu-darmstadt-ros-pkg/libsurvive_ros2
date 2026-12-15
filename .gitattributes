@@ -1,0 +1,2 @@
+# Patch files carry significant whitespace (context lines, tab-indented C source).
+*.patch -whitespace
