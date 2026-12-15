@@ -24,12 +24,11 @@
 #include <string>
 #include <vector>
 
-#include <tf2/LinearMath/Quaternion.h>
-#include <tf2/LinearMath/Vector3.h>
-
 // Other
 #include "libsurvive_ros2/component.hpp"
 #include "rclcpp_components/register_node_macro.hpp"
+#include "tf2/LinearMath/Quaternion.h"
+#include "tf2/LinearMath/Vector3.h"
 
 
 // Scale factor to move from G to m/s^2.
@@ -39,11 +38,19 @@ constexpr double SI_GRAVITY = 9.80665;
 // driver here, so the IMU callback can push data to it.
 libsurvive_ros2::Component * _singleton = nullptr;
 
+// The IMU hook installed before ours (the global scene solver's, when calibrating), chained to so
+// it still sees every IMU sample.
+static imu_process_func _previous_imu_fn = nullptr;
+
 static void imu_func(
   SurviveObject * so, int mask, const FLT * accelgyromag, uint32_t rawtime, int id)
 {
   if (_singleton) {
-    survive_default_imu_process(so, mask, accelgyromag, rawtime, id);
+    if (_previous_imu_fn) {
+      _previous_imu_fn(so, mask, accelgyromag, rawtime, id);
+    } else {
+      survive_default_imu_process(so, mask, accelgyromag, rawtime, id);
+    }
     FLT timecode = SurviveSensorActivations_runtime(
       &so->activations, so->activations.last_imu) / FLT(1e6);
     sensor_msgs::msg::Imu imu_msg;
@@ -78,6 +85,48 @@ static tf2::Quaternion body_from_world_quaternion(const SurvivePose & pose)
   return q_world_from_body.inverse();
 }
 
+// The simple API installs its own pose and velocity hooks; ours chain to them so the simple API
+// keeps its state, and then publish every pose and velocity libsurvive produces. Polling the simple
+// API instead only ever sees the latest pose per object, which silently drops the poses produced
+// while the work loop is busy (measured: up to 31 percent of a tracker's poses missing on /tf).
+static pose_process_func _simple_pose_fn = nullptr;
+static velocity_process_func _simple_velocity_fn = nullptr;
+
+static FLT epoch_seconds(SurviveObject * so, survive_long_timecode timecode)
+{
+  return SurviveSensorActivations_runtime(&so->activations, timecode) * FLT(1e-6);
+}
+
+static void pose_func(SurviveObject * so, survive_long_timecode timecode, const SurvivePose * pose)
+{
+  if (_simple_pose_fn) {
+    _simple_pose_fn(so, timecode, pose);
+  } else {
+    survive_default_pose_process(so, timecode, pose);
+  }
+  if (_singleton) {
+    _singleton->publish_pose(so->serial_number, epoch_seconds(so, timecode), *pose);
+  }
+}
+
+static void velocity_func(
+  SurviveObject * so, survive_long_timecode timecode, const SurviveVelocity * velocity)
+{
+  if (_simple_velocity_fn) {
+    _simple_velocity_fn(so, timecode, velocity);
+  } else {
+    survive_default_velocity_process(so, timecode, velocity);
+  }
+  // The body frame rotation comes from the latest reported pose. The Kalman tracker usually reports
+  // the pose of the same filter update just before the velocity, but skips the pose when it is not
+  // newer than the last one, so the two can differ by one update. Without any pose yet, OutPose is
+  // all zeros and cannot be used.
+  if (_singleton && so->OutPose_timecode > 0) {
+    _singleton->publish_velocity(
+      so->serial_number, epoch_seconds(so, timecode), so->OutPose, *velocity);
+  }
+}
+
 namespace libsurvive_ros2
 {
 
@@ -105,7 +154,8 @@ Component::Component(const rclcpp::NodeOptions & options)
   std::string velocity_topic;
   this->declare_parameter("velocity_topic", "velocity");
   this->get_parameter("velocity_topic", velocity_topic);
-  velocity_publisher_ = this->create_publisher<geometry_msgs::msg::TwistStamped>(velocity_topic, 10);
+  velocity_publisher_ = this->create_publisher<geometry_msgs::msg::TwistStamped>(velocity_topic,
+      10);
 
   // Setup topic for joystick.
   std::string joy_topic;
@@ -152,7 +202,9 @@ Component::Component(const rclcpp::NodeOptions & options)
 
   // Setup callback for reading IMU data.
   SurviveContext * ctx = survive_simple_get_ctx(actx_);
-  survive_install_imu_fn(ctx, imu_func);
+  _previous_imu_fn = survive_install_imu_fn(ctx, imu_func);
+  _simple_pose_fn = survive_install_pose_fn(ctx, pose_func);
+  _simple_velocity_fn = survive_install_velocity_fn(ctx, velocity_func);
 
   // Initialize the survive thread.
   survive_simple_start_thread(actx_);
@@ -187,11 +239,40 @@ void Component::publish_imu(const sensor_msgs::msg::Imu & msg)
   }
 }
 
-void Component::publish_velocity(const geometry_msgs::msg::TwistStamped & msg)
+void Component::publish_pose(const std::string & serial, FLT epoch_s, const SurvivePose & pose)
 {
-  if (velocity_publisher_) {
-    velocity_publisher_->publish(msg);
+  geometry_msgs::msg::TransformStamped pose_msg;
+  pose_msg.header.stamp = ros_time_from_epoch(epoch_s);
+  pose_msg.header.frame_id = tracking_frame_;
+  pose_msg.child_frame_id = serial;
+  ros_from_pose(&pose_msg.transform, pose);
+  tf_broadcaster_->sendTransform(pose_msg);
+}
+
+void Component::publish_velocity(
+  const std::string & serial, FLT epoch_s, const SurvivePose & pose,
+  const SurviveVelocity & velocity)
+{
+  if (!velocity_publisher_) {
+    return;
   }
+  const tf2::Quaternion q_body_from_world = body_from_world_quaternion(pose);
+  const tf2::Vector3 linear_world(velocity.Pos[0], velocity.Pos[1], velocity.Pos[2]);
+  const tf2::Vector3 angular_world(
+    velocity.AxisAngleRot[0], velocity.AxisAngleRot[1], velocity.AxisAngleRot[2]);
+  const tf2::Vector3 linear_body = tf2::quatRotate(q_body_from_world, linear_world);
+  const tf2::Vector3 angular_body = tf2::quatRotate(q_body_from_world, angular_world);
+
+  geometry_msgs::msg::TwistStamped velocity_msg;
+  velocity_msg.header.stamp = ros_time_from_epoch(epoch_s);
+  velocity_msg.header.frame_id = serial;
+  velocity_msg.twist.linear.x = linear_body.x();
+  velocity_msg.twist.linear.y = linear_body.y();
+  velocity_msg.twist.linear.z = linear_body.z();
+  velocity_msg.twist.angular.x = angular_body.x();
+  velocity_msg.twist.angular.y = angular_body.y();
+  velocity_msg.twist.angular.z = angular_body.z();
+  velocity_publisher_->publish(velocity_msg);
 }
 
 void Component::work()
@@ -206,49 +287,9 @@ void Component::work()
   {
     // Business logic depends on the event type
     switch (event.event_type) {
-      // TYPE: Pose update (limit to non-lighthouses only)
+      // TYPE: Pose update. Tracker poses and velocities are published from pose_func and
+      // velocity_func for every update; base stations are handled below.
       case SurviveSimpleEventType_PoseUpdateEvent: {
-          const struct SurviveSimplePoseUpdatedEvent * pose_event =
-            survive_simple_get_pose_updated_event(&event);
-          if (survive_simple_object_get_type(pose_event->object) !=
-            SurviveSimpleObject_LIGHTHOUSE)
-          {
-            SurvivePose pose = {};
-            auto timecode = survive_simple_object_get_latest_pose(pose_event->object, &pose);
-            if (timecode > 0) {
-              const std::string serial = survive_simple_serial_number(pose_event->object);
-              geometry_msgs::msg::TransformStamped pose_msg;
-              pose_msg.header.stamp = ros_time_from_epoch(timecode);
-              pose_msg.header.frame_id = tracking_frame_;
-              pose_msg.child_frame_id = serial;
-              ros_from_pose(&pose_msg.transform, pose);
-              tf_broadcaster_->sendTransform(pose_msg);
-
-              SurviveVelocity velocity = {};
-              const auto velocity_timecode =
-                survive_simple_object_get_latest_velocity(pose_event->object, &velocity);
-              if (velocity_timecode > 0) {
-                const tf2::Quaternion q_body_from_world = body_from_world_quaternion(pose);
-                const tf2::Vector3 linear_world(
-                  velocity.Pos[0], velocity.Pos[1], velocity.Pos[2]);
-                const tf2::Vector3 angular_world(
-                  velocity.AxisAngleRot[0], velocity.AxisAngleRot[1], velocity.AxisAngleRot[2]);
-                const tf2::Vector3 linear_body = tf2::quatRotate(q_body_from_world, linear_world);
-                const tf2::Vector3 angular_body = tf2::quatRotate(q_body_from_world, angular_world);
-
-                geometry_msgs::msg::TwistStamped velocity_msg;
-                velocity_msg.header.stamp = ros_time_from_epoch(velocity_timecode);
-                velocity_msg.header.frame_id = serial;
-                velocity_msg.twist.linear.x = linear_body.x();
-                velocity_msg.twist.linear.y = linear_body.y();
-                velocity_msg.twist.linear.z = linear_body.z();
-                velocity_msg.twist.angular.x = angular_body.x();
-                velocity_msg.twist.angular.y = angular_body.y();
-                velocity_msg.twist.angular.z = angular_body.z();
-                publish_velocity(velocity_msg);
-              }
-            }
-          }
           break;
         }
 

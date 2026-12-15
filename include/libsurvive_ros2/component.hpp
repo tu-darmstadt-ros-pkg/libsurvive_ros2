@@ -63,7 +63,11 @@ public:
   // counts it twice and overflows the int32 seconds field of the message.
   static rclcpp::Time ros_time_from_epoch(FLT epoch_s);
   void publish_imu(const sensor_msgs::msg::Imu & msg);
-  void publish_velocity(const geometry_msgs::msg::TwistStamped & msg);
+  // Called from libsurvive's thread for every tracker pose and velocity update.
+  void publish_pose(const std::string & serial, FLT epoch_s, const SurvivePose & pose);
+  void publish_velocity(
+    const std::string & serial, FLT epoch_s, const SurvivePose & pose,
+    const SurviveVelocity & velocity);
 
 private:
   void work();
