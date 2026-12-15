@@ -55,7 +55,13 @@ class Component : public rclcpp::Node
 public:
   explicit Component(const rclcpp::NodeOptions & options);
   virtual ~Component();
-  rclcpp::Time get_ros_time(const std::string & str, FLT timecode);
+  // Every time value libsurvive hands out here is already seconds since the Unix epoch, on the
+  // same system clock ROS uses. Base station poses and button events come from
+  // survive_run_time_since_epoch() directly; tracker poses, velocities and IMU samples are
+  // anchored to the host receive time that driver_vive.c registers via
+  // SurviveSensorActivations_register_runtime(). Do NOT add libsurvive's start time here -- that
+  // counts it twice and overflows the int32 seconds field of the message.
+  static rclcpp::Time ros_time_from_epoch(FLT epoch_s);
   void publish_imu(const sensor_msgs::msg::Imu & msg);
   void publish_velocity(const geometry_msgs::msg::TwistStamped & msg);
 
