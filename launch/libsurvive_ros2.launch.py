@@ -147,6 +147,8 @@ def launch_setup(context, *args, **kwargs):
                 package='libsurvive_ros2',
                 plugin='libsurvive_ros2::Component',
                 name='libsurvive_ros2_component',
+                # The container's namespace does not carry over to the components it loads.
+                namespace=LaunchConfiguration('namespace'),
                 parameters=parameters,
                 remappings=remappings,
                 extra_arguments=[
