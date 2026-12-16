@@ -39,9 +39,14 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 
 # Find the core interface library
 include(ExternalProject)
+# The patch step can run again on an existing checkout (e.g. when the patch or this file
+# changes), so it first restores the pristine file and then applies the patch; see patches/
+# for what each patch fixes and why.
 externalproject_add(libsurvive
   GIT_REPOSITORY https://github.com/cntools/libsurvive.git
   GIT_TAG 32cf62c52744fdc32003ef8169e8b81f6f31526b
+  PATCH_COMMAND git checkout -- src/survive_process_gen2.c
+        COMMAND git apply ${CMAKE_CURRENT_SOURCE_DIR}/patches/keep-locked-lighthouse-on-ootx.patch
   CMAKE_ARGS
     -DCMAKE_INSTALL_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/libsurvive-install
     -DCMAKE_BUILD_TYPE=Release
@@ -96,6 +101,25 @@ target_link_libraries(libsurvive_ros2_node
   libsurvive_ros2_component)
 ament_target_dependencies(libsurvive_ros2_node rclcpp)
 
+# Offline replay tool (used by scripts/calibrate_from_recording.py), run as
+# `ros2 run libsurvive_ros2 libsurvive_replay`
+add_executable(libsurvive_replay src/replay.c)
+add_dependencies(libsurvive_replay libsurvive)
+target_include_directories(libsurvive_replay PRIVATE
+  ${CMAKE_CURRENT_BINARY_DIR}/libsurvive-install/include
+  ${CMAKE_CURRENT_BINARY_DIR}/libsurvive-install/include/libsurvive
+  ${CMAKE_CURRENT_BINARY_DIR}/libsurvive-install/include/libsurvive/redist)
+target_link_directories(libsurvive_replay PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/libsurvive-install/lib)
+target_link_libraries(libsurvive_replay -lsurvive)
+install(TARGETS libsurvive_replay DESTINATION lib/${PROJECT_NAME})
+
+# Install the offline calibration as `ros2 run libsurvive_ros2 calibrate_from_recording`
+install(
+  PROGRAMS
+    scripts/calibrate_from_recording.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME calibrate_from_recording)
+
 # Install libsurvive
 install(
   DIRECTORY
@@ -123,7 +147,43 @@ install(
   DIRECTORY
     config
     launch
+    rviz
   DESTINATION share/${PROJECT_NAME})
+
+# Install the session recorder as `ros2 run libsurvive_ros2 record_session`
+install(
+  PROGRAMS
+    scripts/record_session.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME record_session)
+
+# Install the base station calibration helper as `ros2 run libsurvive_ros2 calibrate_lighthouses`
+install(
+  PROGRAMS
+    scripts/calibrate_lighthouses.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME calibrate_lighthouses)
+
+# Install the accuracy measurement tool as `ros2 run libsurvive_ros2 measure_accuracy`
+install(
+  PROGRAMS
+    scripts/measure_accuracy.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME measure_accuracy)
+
+# Install the tracker mount calibration as `ros2 run libsurvive_ros2 calibrate_tracker_mounts`
+install(
+  PROGRAMS
+    scripts/calibrate_tracker_mounts.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME calibrate_tracker_mounts)
+
+# Install the RViz calibration coverage guide as `ros2 run libsurvive_ros2 coverage_viz`
+install(
+  PROGRAMS
+    scripts/coverage_viz.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME coverage_viz)
 
 # For testing only
 if(BUILD_TESTING)

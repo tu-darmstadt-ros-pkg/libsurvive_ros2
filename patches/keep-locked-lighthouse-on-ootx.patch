@@ -1,0 +1,30 @@
+--- a/src/survive_process_gen2.c
++++ b/src/survive_process_gen2.c
+@@ -53,7 +53,8 @@
+ 	if (upChanged) {
+ 		SV_VERBOSE(10, "OOTX up direction changed for %x (%f)", b->BaseStationID, norm3d(b->accel));
+ 	}
+-	bool doSave = b->BaseStationID != v15.id || b->OOTXSet == false || upChanged;
++	bool idChanged = b->BaseStationID != v15.id;
++	bool doSave = idChanged || b->OOTXSet == false || upChanged;
+ 	b->OOTXSet = 1;
+ 
+ 	if (doSave) {
+@@ -78,7 +79,16 @@
+ 		// Although we know this already....
+ 		b->mode = v15.mode_current & 0x7F;
+ 
+-		survive_reset_lighthouse_position(ctx, id);
++		// A re-decoded OOTX packet only differs from the stored one by the base station's
++		// accelerometer reading, which jitters by a count between packets. With a locked
++		// calibration (disable-calibrate) that must not unlock the pose: it would get
++		// re-solved from whatever single tracker happens to see it.
++		bool keepLocked = b->PositionSet && !idChanged && survive_configi(ctx, "disable-calibrate", SC_GET, 0);
++		if (keepLocked) {
++			SV_INFO("OOTX refreshed for LH %d (%08x); calibration is locked, keeping its pose", id, (unsigned)v15.id);
++		} else {
++			survive_reset_lighthouse_position(ctx, id);
++		}
+ 
+ 		SURVIVE_INVOKE_HOOK(ootx_received, ctx, id);
+ 	}
