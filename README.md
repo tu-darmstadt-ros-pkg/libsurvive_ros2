@@ -131,7 +131,7 @@ $ ros2 launch libsurvive_ros2 libsurvive_ros2.launch.py rosbridge:=true
 - `namespace = string (default: 'libsurvive')` : Namespace for the IMU, velocity, joy and cfg topics.
 - `tf_remap = boolean (default: false)` : Also move `/tf` and `/tf_static` under `namespace`. `tf2_ros`'s broadcasters always publish to the global topics regardless of the node's namespace; turn this on for a namespaced tf tree, e.g. to run several drivers side by side. [`libsurvive_ros2_frames.launch.py`](#tracker-frames-on-the-robot) always turns it on.
 - `velocity_topic = string (default: 'velocity')` : Topic for the per-tracker velocity.
-- `record = boolean (default: false)` : Record `/tf` and `/tf_static` (or their namespaced equivalents) to `libsurvive.bag` in the ROS 2 log directory of this launch.
+- `record = boolean (default: false)` : Record `/tf` and `/tf_static` (or their namespaced equivalents) to `libsurvive_<namespace>.bag` in the ROS 2 log directory of this launch.
 - `foxbridge = boolean (default: false)` : Start a `foxglove_bridge` on port 8765.
 - `rosbridge = boolean (default: false)` : Start a `rosbridge_server` and `rosapi` on port 9090.
 - `composable = boolean (default: false)` : Load the component version of the driver into a container, for zero-copy IPC with other composable nodes.
@@ -183,10 +183,15 @@ still for about 0.3 s, at most one every 3 s per tracker. Press ENTER when done.
 The script then either installs the result as the locked calibration or rejects it and says
 which station failed and why. A station passes when it is identified (OOTX), solved, has moved
 less than `--max-drift-mm` (default 5 mm) over a full `--stable-window` (default 60 s), and the
-solver's fit residual is below `--max-residual`. `--max-sigma-mm` (default 150 mm) only catches
-a diverged solve; it is not an accuracy target. On success the script also pins
-`reference-basestation` to the best determined station, so the world frame is anchored to that
-station rather than to whichever has the lowest ID. `--help` lists the remaining options.
+solver's fit residual is below `--max-residual`. The drift check includes the poses saved when
+the driver shuts down, so the file that gets installed is the one that was checked.
+`--max-sigma-mm` (default 150 mm) only catches a diverged solve; it is not an accuracy target.
+On success the script pins `reference-basestation` in the installed file, so the world frame
+stays anchored to the same station in later sessions. That is the station the solver held fixed
+during this calibration, if it reported one; otherwise it is the station with the smallest
+position variance. The previous calibration is copied to the archive and replaced in one rename,
+so it is never missing. `--working` and `--calibration` must be different files. `--help` lists
+the remaining options.
 
 Calibration mode disables libsurvive's automatic floor detection, so the world Z origin comes
 from the solve rather than from the lowest position a tracker reached. Expect a Z offset

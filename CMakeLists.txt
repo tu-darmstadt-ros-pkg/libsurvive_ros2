@@ -185,6 +185,13 @@ install(
   DESTINATION lib/${PROJECT_NAME}
   RENAME coverage_viz)
 
+# Shared by record_session, calibrate_from_recording and calibrate_tracker_mounts, which import
+# it from their own directory
+install(
+  FILES
+    scripts/driver_flags.py
+  DESTINATION lib/${PROJECT_NAME})
+
 # For testing only
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)

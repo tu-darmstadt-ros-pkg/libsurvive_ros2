@@ -45,6 +45,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 DEFAULT_DIR = os.path.join(os.path.expanduser('~'), '.config', 'libsurvive')
@@ -137,8 +138,12 @@ def set_global_entry(text, key, value):
     return '"%s":"%s",\n' % (key, value) + text
 
 
-def archive_existing(paths, archive_dir):
-    """Move any existing calibration files aside, timestamped. Returns what was moved."""
+def archive_existing(paths, archive_dir, keep=False):
+    """
+    Move (or with keep=True, copy) existing calibration files aside, timestamped.
+
+    Returns what was archived as [(source, destination)].
+    """
     stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
     os.makedirs(archive_dir, exist_ok=True)
     moved = []
@@ -147,9 +152,30 @@ def archive_existing(paths, archive_dir):
             continue
         name = '%s.%s' % (os.path.basename(path), stamp)
         destination = os.path.join(archive_dir, name)
-        shutil.move(path, destination)
+        if keep:
+            shutil.copy2(path, destination)
+        else:
+            shutil.move(path, destination)
         moved.append((path, destination))
     return moved
+
+
+def install_atomically(text, path):
+    """Write text to path through a temporary file, so path is never missing or partial."""
+    directory = os.path.dirname(path) or '.'
+    os.makedirs(directory, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(
+        prefix='.%s.' % os.path.basename(path), suffix='.tmp', dir=directory)
+    try:
+        with os.fdopen(handle, 'w') as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+        raise
 
 
 class LogWatcher:
@@ -434,9 +460,15 @@ def run_session(args, working):
                 pass
     log_handle.close()
 
-    # Re-read after shutdown so the verdict uses the final saved state.
+    # Re-read after shutdown: this is the file that gets installed, and the driver's last solve
+    # or shutdown save can still have moved a pose. Its poses go into the stability window as the
+    # newest sample, so the drift limit is judged against exactly what would be installed.
     final = read_calibration(working)
-    return ((final or lighthouses), stability, parse_coverage(log_path),
+    if final:
+        stability.update(time.time(), final)
+    else:
+        print('Could not read the final calibration from %s.' % working)
+    return (final, stability, parse_coverage(log_path),
             watcher.reference, watcher.residual, watcher.counts)
 
 
@@ -571,6 +603,11 @@ def main():
     parser.add_argument('--launch-args', nargs='*', default=[],
                         help='extra name:=value arguments passed to the launch file')
     args = parser.parse_args()
+    args.calibration = os.path.realpath(os.path.expanduser(args.calibration))
+    args.working = os.path.realpath(os.path.expanduser(args.working))
+    if args.working == args.calibration:
+        parser.error('--working and --calibration must be different files: the scratch file is '
+                     'overwritten while solving and deleted afterwards')
 
     os.makedirs(os.path.dirname(args.working) or '.', exist_ok=True)
 
@@ -579,8 +616,9 @@ def main():
     # Only the scratch files are moved aside here. The installed calibration stays where it
     # is until a new one has passed, so an aborted or rejected session leaves the robot with
     # the calibration it had, not with none at all.
-    moved = archive_existing(
-        [args.working, os.path.join(DEFAULT_DIR, 'config.json')], args.archive_dir)
+    # libsurvive's default config.json is cleared too, unless it is the installed calibration.
+    scratch = [args.working, os.path.realpath(os.path.join(DEFAULT_DIR, 'config.json'))]
+    moved = archive_existing([p for p in scratch if p != args.calibration], args.archive_dir)
     for source, destination in moved:
         print('  archived %s -> %s' % (source, destination))
     if os.path.isfile(args.calibration):
@@ -634,18 +672,20 @@ def main():
         print('Scratch file kept at %s' % args.working)
         return 1
 
-    # Pin the world frame to the best determined base station. Without this libsurvive picks
-    # the lowest BaseStationID (poser.c:236), which is arbitrary with respect to quality.
+    # Pin the reference base station, so the world frame stays anchored to the same station in
+    # later sessions. Keep the one the solver held fixed (the gauge): the other poses were solved
+    # relative to it. Only if none was reported, take the best determined station. Without this
+    # libsurvive picks the lowest BaseStationID (poser.c:236), which is arbitrary.
     gauge = next((r[0] for r in rows if r[2]), None)
     best = gauge or min(rows, key=lambda row: sum(row[0].var_pos or [1e9]))[0]
     with open(args.working, 'r') as handle:
         text = handle.read()
     text = set_global_entry(text, 'reference-basestation', best.id)
-    os.makedirs(os.path.dirname(args.calibration) or '.', exist_ok=True)
-    for source, destination in archive_existing([args.calibration], args.archive_dir):
+    # Copy the previous calibration to the archive and swap the new one in with a rename, so
+    # the installed file is never missing, even if this is interrupted.
+    for source, destination in archive_existing([args.calibration], args.archive_dir, keep=True):
         print('  archived previous %s -> %s' % (source, destination))
-    with open(args.calibration, 'w') as handle:
-        handle.write(text)
+    install_atomically(text, args.calibration)
     if not args.keep_working:
         os.remove(args.working)
 

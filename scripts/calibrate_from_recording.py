@@ -25,14 +25,16 @@ Calibrate the base stations offline from a recorded session, and score the resul
 Input is a session folder written by record_session.py (session.rec, manifest.yaml, driver.log,
 lighthouse_calibration.json). The raw recording is replayed through libsurvive in calibration
 mode: station identities are taken from the existing calibration, poses are solved from scratch
-by the global scene solver. Only the recording's calibration phases (names starting with
-"calib", see record_session.py --profile calib) feed the solver; if the recording has none, the
-whole recording does.
+by the global scene solver. The solver is fed one contiguous stretch of the recording: from 3 s
+before the first calibration phase (names starting with "calib", see record_session.py --profile
+calib) to 1 s after the last one, including anything recorded between those phases. If the
+recording has no calibration phase, the whole recording is used.
 
 The candidate and the currently installed calibration are then both replayed in locked mode over
 the full recording and scored on the distance between two trackers that share a rigid body (the
 chassis pair): that distance must be constant, so its spread across still moments is calibration
-error, and it is measured on the validation phases the solver never saw. Nothing is installed
+error, and it is measured on validation phases that lie entirely outside the replayed stretch,
+so the solver never saw them. Nothing is installed
 unless --install is given.
 
 Usage:
@@ -53,6 +55,8 @@ import sys
 
 import numpy as np
 import yaml
+
+from driver_flags import replay_safe_flags
 
 DEFAULT_CALIBRATION = os.path.expanduser('~/.config/libsurvive/lighthouse_calibration.json')
 DEFAULT_ARCHIVE = os.path.expanduser('~/.config/libsurvive/archive')
@@ -92,51 +96,6 @@ def recording_t0(session):
         if m:
             return float(m.group(1)) - 0.005  # measured offset on two sessions: 5 ms
     raise SystemExit('driver.log has no "Start listening for events" line; cannot align phases')
-
-
-# libsurvive options that select files, inputs or the calibration mode. A replay sets these
-# itself; taken from a session manifest they could, e.g., point -c at the installed calibration,
-# which libsurvive then overwrites on exit. Keep in sync between the replay scripts.
-UNSAFE_REPLAY_OPTIONS = {
-    'configfile', 'init-configfile', 'record', 'record-stdout', 'usbmon-record', 'playback',
-    'playback-factor', 'playback-start-time', 'playback-time', 'disable-calibrate',
-    'force-calibrate', 'h', 'm',
-}
-SHORT_OPTIONS = {'c': 'configfile', 'p': 'poser', 'l': 'lighthousecount', 'v': 'v'}
-
-
-def replay_safe_flags(flags):
-    """
-    Split libsurvive flags into (kept, dropped), parsing them the way libsurvive does.
-
-    An option is `--name` or a short form such as `-c`; it takes the next token as its value
-    unless that is the last token or another option (a token starting with '-' that is not a
-    number).
-    """
-    tokens = flags.split()
-    kept, dropped, i = [], [], 0
-    while i < len(tokens):
-        token = tokens[i]
-        if not token.startswith('-') or len(token) < 2:
-            dropped.append(token)
-            i += 1
-            continue
-        name = token[2:] if token.startswith('--') else SHORT_OPTIONS.get(token[1], token[1])
-        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
-        has_value = nxt is not None and not (nxt.startswith('-') and not _is_number(nxt))
-        group = tokens[i:i + 2] if has_value else [token]
-        bare = name[3:] if name.startswith('no-') else name
-        (dropped if bare in UNSAFE_REPLAY_OPTIONS else kept).extend(group)
-        i += len(group)
-    return ' '.join(kept), ' '.join(dropped)
-
-
-def _is_number(token):
-    try:
-        float(token)
-        return True
-    except ValueError:
-        return False
 
 
 def run_replay(replay, rec, config, flags, out_poses, log_path):

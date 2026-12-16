@@ -19,7 +19,9 @@
 # THE SOFTWARE.
 
 import os
+import re
 import shutil
+import tempfile
 
 import launch
 from launch import LaunchDescription
@@ -30,7 +32,7 @@ from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
 
 # Bag to save data
-BAG_FILE = os.path.join(launch.logging.launch_config.log_dir, 'libsurvive.bag')
+LOG_DIR = launch.logging.launch_config.log_dir
 
 # The locked, known-good lighthouse calibration produced by the calibrate_lighthouses script.
 # Base station poses define the libsurvive_world frame, so this file is what keeps that frame
@@ -50,6 +52,12 @@ FILTER_PROFILES = {
                        '--move-threshold-acc 0.12 --move-threshold-gyro 0.2 '
                        '--imu-acc-variance 3e-3'),
 }
+
+
+def instance_tag(context):
+    """Name this driver instance by its namespace, for files that must not be shared."""
+    namespace = LaunchConfiguration('namespace').perform(context).strip('/')
+    return re.sub(r'[^A-Za-z0-9_]', '_', namespace) or 'root'
 
 
 def build_driver_args(context):
@@ -95,7 +103,12 @@ def build_driver_args(context):
         )
         return extra
 
-    runtime = os.path.join(launch.logging.launch_config.log_dir, 'libsurvive_runtime.json')
+    # One runtime file per driver instance: several drivers in one launch share the log
+    # directory, and each must run against its own calibration.
+    os.makedirs(LOG_DIR, exist_ok=True)
+    handle, runtime = tempfile.mkstemp(
+        prefix=f'libsurvive_runtime_{instance_tag(context)}_', suffix='.json', dir=LOG_DIR)
+    os.close(handle)
     shutil.copyfile(calibration, runtime)
     # --disable-calibrate stops the global scene solver from re-solving base station poses at
     # runtime. Poses already marked PositionSet are then frozen for the whole session.
@@ -162,9 +175,9 @@ def launch_setup(context, *args, **kwargs):
     # so it is built here rather than as a fixed top-level action.
     namespace = LaunchConfiguration('namespace').perform(context)
     prefix = f'/{namespace}' if tf_remap and namespace else ''
+    bag_file = os.path.join(LOG_DIR, f'libsurvive_{instance_tag(context)}.bag')
     bag_record_node = ExecuteProcess(
-        cmd=['ros2', 'bag', 'record', '-o', BAG_FILE,
-             f'{prefix}/tf', f'{prefix}/tf_static'],
+        cmd=['ros2', 'bag', 'record', '-o', bag_file, f'{prefix}/tf', f'{prefix}/tf_static'],
         condition=IfCondition(LaunchConfiguration('record')),
         output='log')
 
