@@ -234,12 +234,14 @@ def find_static_windows(stacked, times, move_speed, min_duration):
 
     Speed is measured on the set centroid across a ~0.5 s baseline rather than between
     consecutive samples. Differencing neighbours amplifies jitter by sqrt(2) and would swamp
-    the threshold; over half a second, real motion accumulates and noise does not.
+    the threshold; over half a second, real motion accumulates and noise does not. A sample
+    where any tracker of the set is missing counts as moving, so every window holds the full
+    constellation.
     """
     n = len(times)
     if n < 3:
         return []
-    centroid = np.nanmean(stacked, axis=0)
+    centroid = np.mean(stacked, axis=0)
     dt = float(np.median(np.diff(times)))
     span = max(1, int(round(0.5 / dt))) if dt > 0 else 1
 

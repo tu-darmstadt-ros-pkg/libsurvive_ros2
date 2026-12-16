@@ -159,6 +159,51 @@ def filter_profiles():
     return mod.FILTER_PROFILES
 
 
+# libsurvive options that select files, inputs or the calibration mode. A replay sets these
+# itself; taken from a session manifest they could, e.g., point -c at the installed calibration,
+# which libsurvive then overwrites on exit. Keep in sync between the replay scripts.
+UNSAFE_REPLAY_OPTIONS = {
+    'configfile', 'init-configfile', 'record', 'record-stdout', 'usbmon-record', 'playback',
+    'playback-factor', 'playback-start-time', 'playback-time', 'disable-calibrate',
+    'force-calibrate', 'h', 'm',
+}
+SHORT_OPTIONS = {'c': 'configfile', 'p': 'poser', 'l': 'lighthousecount', 'v': 'v'}
+
+
+def replay_safe_flags(flags):
+    """
+    Split libsurvive flags into (kept, dropped), parsing them the way libsurvive does.
+
+    An option is `--name` or a short form such as `-c`; it takes the next token as its value
+    unless that is the last token or another option (a token starting with '-' that is not a
+    number).
+    """
+    tokens = flags.split()
+    kept, dropped, i = [], [], 0
+    while i < len(tokens):
+        token = tokens[i]
+        if not token.startswith('-') or len(token) < 2:
+            dropped.append(token)
+            i += 1
+            continue
+        name = token[2:] if token.startswith('--') else SHORT_OPTIONS.get(token[1], token[1])
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        has_value = nxt is not None and not (nxt.startswith('-') and not _is_number(nxt))
+        group = tokens[i:i + 2] if has_value else [token]
+        bare = name[3:] if name.startswith('no-') else name
+        (dropped if bare in UNSAFE_REPLAY_OPTIONS else kept).extend(group)
+        i += len(group)
+    return ' '.join(kept), ' '.join(dropped)
+
+
+def _is_number(token):
+    try:
+        float(token)
+        return True
+    except ValueError:
+        return False
+
+
 def other_driver_pids():
     """Return the PIDs of libsurvive driver processes that are not children of this script."""
     try:
@@ -395,17 +440,22 @@ def main():
                              'just walk the phases and publish markers')
     args = parser.parse_args()
 
-    stamp = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
-    session = os.path.join(args.out, f'libsurvive_{stamp}')
-    os.makedirs(session, exist_ok=True)
-    rec_path = args.rec or os.path.join(session, 'session.rec')
     args.calibration = os.path.abspath(os.path.expanduser(args.calibration))
     profiles = filter_profiles()
     if args.filter_profile not in profiles:
         parser.error(f'--filter-profile must be one of {", ".join(sorted(profiles))}')
     # The flags the driver runs with in locked mode (besides -c and --disable-calibrate). The
     # offline replays read them back from the manifest so they filter like the live driver did.
+    _, unsafe = replay_safe_flags(args.driver_args)
+    if unsafe:
+        parser.error('--driver-args must only hold filter flags (the calibration, recording and '
+                     f'calibration mode are set by this script); remove: {unsafe}')
     driver_args = ' '.join(f for f in (profiles[args.filter_profile], args.driver_args) if f)
+
+    stamp = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+    session = os.path.join(args.out, f'libsurvive_{stamp}')
+    os.makedirs(session, exist_ok=True)
+    rec_path = args.rec or os.path.join(session, 'session.rec')
     skip = {s.strip() for s in args.skip.split(',') if s.strip()}
     manifest = {'session': session, 'profile': args.profile, 'started': now_iso(),
                 'started_epoch': time.time(),

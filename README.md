@@ -275,8 +275,8 @@ $ ros2 run libsurvive_ros2 measure_accuracy --bag accuracy_run --rigid LHR-AAAA 
 
 `--rigid` must list only trackers on one rigid body (e.g. the chassis); a tracker on an arm
 would report the arm's motion as error. Without `--rigid` all trackers are assumed rigid, and if
-none of the given serials appears the tool stops. Other trackers are still analysed for jitter
-and jumps.
+none of the given serials appears the tool stops. Trackers outside `--rigid` are only checked
+for jumps.
 
 - **2** rigid trackers detect an error but cannot say which tracker is wrong.
 - **3** localise it: a bad tracker changes both distances it is part of.
@@ -365,8 +365,8 @@ did not move), to the tracker positions only, and takes the mount rotations afte
 means of per-pause estimates. The closed-form hand-eye solution (Shah 2013) is only the starting
 point.
 
-It prints the mounts as `tracker -> link` (for `robot_frames.yaml`) and as URDF fixed joints
-(`link -> tracker`), and writes both to `~/.config/libsurvive/tracker_mounts.yaml`, together
+It prints the mounts as `tracker -> lighthouse/<serial>/<link>` (for `robot_frames.yaml`, one
+frame per tracker) and as URDF fixed joints (`link -> tracker`), and writes both to `~/.config/libsurvive/tracker_mounts.yaml`, together
 with the checks that tell you whether to trust the result:
 
 - **position residuals** -- measured versus predicted world position of every tracker at every
@@ -414,7 +414,9 @@ are forwarded unchanged.
 trackers with odometry, SLAM or forward kinematics (e.g. with `measure_accuracy` or
 `calibrate_tracker_mounts`). Do not merge it into the robot's `/tf`: standard tf listeners read
 one topic pair, and a frame the robot already publishes (e.g. `base_link` below `odom`) would get
-a second parent. Give the frames here their own names, such as `lighthouse/base_link`. Using the
+a second parent. Give the frames here their own names, such as `lighthouse/base_link`, and give
+each tracker its own frame even when two sit on the same link (`lighthouse/LHR-AAAA/base_link`,
+`lighthouse/LHR-BBBB/base_link`): each tracker gives its own estimate of that link. Using the
 trackers for localization needs a fusion node that publishes into the robot's tree.
 
 ## The `frames_config` YAML

@@ -19,7 +19,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 
-"""
+r"""
 Calibrate the base stations offline from a recorded session, and score the result.
 
 Input is a session folder written by record_session.py (session.rec, manifest.yaml, driver.log,
@@ -36,8 +36,10 @@ error, and it is measured on the validation phases the solver never saw. Nothing
 unless --install is given.
 
 Usage:
-    ros2 run libsurvive_ros2 calibrate_from_recording ~/bags/libsurvive_<stamp>
-    ros2 run libsurvive_ros2 calibrate_from_recording ~/bags/libsurvive_<stamp> --install
+    ros2 run libsurvive_ros2 calibrate_from_recording ~/bags/libsurvive_<stamp> \
+        --pair <SERIAL_A> <SERIAL_B>
+    ros2 run libsurvive_ros2 calibrate_from_recording ~/bags/libsurvive_<stamp> \
+        --pair <SERIAL_A> <SERIAL_B> --install
 """
 
 import argparse
@@ -77,7 +79,10 @@ def find_replay(explicit):
 
 def session_driver_args(manifest):
     """Return the filter flags the session was recorded with, so scoring matches that run."""
-    return manifest.get('driver_args') or ''
+    kept, dropped = replay_safe_flags(manifest.get('driver_args') or '')
+    if dropped:
+        print(f'ignoring manifest driver_args that a replay must not take: {dropped}')
+    return kept
 
 
 def recording_t0(session):
@@ -87,6 +92,51 @@ def recording_t0(session):
         if m:
             return float(m.group(1)) - 0.005  # measured offset on two sessions: 5 ms
     raise SystemExit('driver.log has no "Start listening for events" line; cannot align phases')
+
+
+# libsurvive options that select files, inputs or the calibration mode. A replay sets these
+# itself; taken from a session manifest they could, e.g., point -c at the installed calibration,
+# which libsurvive then overwrites on exit. Keep in sync between the replay scripts.
+UNSAFE_REPLAY_OPTIONS = {
+    'configfile', 'init-configfile', 'record', 'record-stdout', 'usbmon-record', 'playback',
+    'playback-factor', 'playback-start-time', 'playback-time', 'disable-calibrate',
+    'force-calibrate', 'h', 'm',
+}
+SHORT_OPTIONS = {'c': 'configfile', 'p': 'poser', 'l': 'lighthousecount', 'v': 'v'}
+
+
+def replay_safe_flags(flags):
+    """
+    Split libsurvive flags into (kept, dropped), parsing them the way libsurvive does.
+
+    An option is `--name` or a short form such as `-c`; it takes the next token as its value
+    unless that is the last token or another option (a token starting with '-' that is not a
+    number).
+    """
+    tokens = flags.split()
+    kept, dropped, i = [], [], 0
+    while i < len(tokens):
+        token = tokens[i]
+        if not token.startswith('-') or len(token) < 2:
+            dropped.append(token)
+            i += 1
+            continue
+        name = token[2:] if token.startswith('--') else SHORT_OPTIONS.get(token[1], token[1])
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        has_value = nxt is not None and not (nxt.startswith('-') and not _is_number(nxt))
+        group = tokens[i:i + 2] if has_value else [token]
+        bare = name[3:] if name.startswith('no-') else name
+        (dropped if bare in UNSAFE_REPLAY_OPTIONS else kept).extend(group)
+        i += len(group)
+    return ' '.join(kept), ' '.join(dropped)
+
+
+def _is_number(token):
+    try:
+        float(token)
+        return True
+    except ValueError:
+        return False
 
 
 def run_replay(replay, rec, config, flags, out_poses, log_path):
@@ -215,21 +265,24 @@ def main():
     calib = [(n, s, e) for n, s, e in phases if n.startswith('calib')]
     if calib and not args.all_phases:
         c_start, c_end = min(s for _, s, _ in calib), max(e for _, _, e in calib)
-        window_flags = f' --playback-start-time {c_start - 3:.1f} --playback-time {c_end + 1:.1f}'
+        # The solver gets a little margin on both sides; r_start..r_end is what it really sees.
+        r_start, r_end = c_start - 3, c_end + 1
+        window_flags = f' --playback-start-time {r_start:.1f} --playback-time {r_end:.1f}'
         print(f'solver input: {len(calib)} calibration phases, '
               f'recording time {c_start:.0f} to {c_end:.0f} s')
     else:
         c_start, c_end = -1e9, 1e9
+        r_start, r_end = c_start, c_end
         window_flags = ''
         print('solver input: the whole recording (no calibration phases in the manifest)'
               if not calib
               else 'solver input: the whole recording (--all-phases)')
-    # validation = still windows in static phases outside the solver's time range; without
-    # calibration phases everything is in-sample and gets scored as such
+    # validation = still windows in static phases entirely outside the time range replayed into
+    # the solver; without calibration phases everything is in-sample and gets scored as such
     if calib and not args.all_phases:
         validation_phases = [(n, s, e) for n, s, e in phases
                              if n in STATIC_PHASES and not n.startswith('calib')
-                             and (e <= c_start or s >= c_end)]
+                             and (e <= r_start or s >= r_end)]
         calib_phases = [(n, s, e) for n, s, e in phases if s >= c_start and e <= c_end and
                         (n.startswith('calib') or n == 'hold')]
     else:
@@ -269,8 +322,13 @@ def main():
             print(f'    {key}  {counts.strip()}')
 
     # 2. locked replays of candidate and baseline
-    flags = ('--disable-calibrate 1 ' + (args.driver_args if args.driver_args is not None
-                                         else session_driver_args(manifest))).strip()
+    if args.driver_args is not None:
+        extra, dropped = replay_safe_flags(args.driver_args)
+        if dropped:
+            raise SystemExit(f'--driver-args must only hold filter flags; remove: {dropped}')
+    else:
+        extra = session_driver_args(manifest)
+    flags = ('--disable-calibrate 1 ' + extra).strip()
     print(f'locked replays with: {flags}')
     runs = {'candidate': seed}
     if os.path.isfile(args.baseline):

@@ -205,32 +205,35 @@ class StabilityTracker:
 
     def __init__(self, window_s):
         self.window_s = window_s
-        self._samples = deque()
+        self._samples = {}  # station index -> deque of (time, position)
 
     def update(self, now, lighthouses):
-        positions = {i: lh.pose[:3] for i, lh in lighthouses.items() if lh.pose}
-        self._samples.append((now, positions))
-        # Keep the newest sample that is at least a full window old, so the samples always cover
-        # the whole window once it has elapsed.
-        while len(self._samples) >= 2 and now - self._samples[1][0] >= self.window_s:
-            self._samples.popleft()
+        for index, lighthouse in lighthouses.items():
+            # A station's window only starts once its pose is solved; an unsolved one has
+            # nothing to be stable about.
+            if not (lighthouse.pose and lighthouse.position_set):
+                self._samples.pop(index, None)
+                continue
+            samples = self._samples.setdefault(index, deque())
+            samples.append((now, lighthouse.pose[:3]))
+            # Keep the newest sample that is at least a full window old, so the samples cover
+            # the whole window once it has elapsed.
+            while len(samples) >= 2 and now - samples[1][0] >= self.window_s:
+                samples.popleft()
 
-    def span_s(self):
-        if len(self._samples) < 2:
+    def span_s(self, index):
+        samples = self._samples.get(index)
+        if not samples or len(samples) < 2:
             return 0.0
-        return self._samples[-1][0] - self._samples[0][0]
+        return samples[-1][0] - samples[0][0]
 
     def drift_mm(self, index):
-        """Max displacement of one base station across the window, in millimetres."""
-        seen = [s[1][index] for s in self._samples if index in s[1]]
-        if len(seen) < 2:
+        """Max displacement of one base station across its window, in millimetres."""
+        samples = self._samples.get(index)
+        if not samples or len(samples) < 2:
             return None
-        latest = seen[-1]
-        worst = 0.0
-        for pos in seen[:-1]:
-            distance = math.dist(pos, latest)
-            worst = max(worst, distance)
-        return worst * 1e3
+        latest = samples[-1][1]
+        return max(math.dist(pos, latest) for _, pos in samples) * 1e3
 
 
 def evaluate(lighthouses, stability, args, reference=None, residual=None):
@@ -260,12 +263,12 @@ def evaluate(lighthouses, stability, args, reference=None, residual=None):
             drift = stability.drift_mm(index)
             if drift is None:
                 reasons.append('not enough samples to judge stability')
-            elif stability.span_s() < stability.window_s:
+            elif stability.span_s(index) < stability.window_s:
                 reasons.append('stable for only %.0f of %.0f s so far'
-                               % (stability.span_s(), stability.window_s))
+                               % (stability.span_s(index), stability.window_s))
             elif drift > args.max_drift_mm:
                 reasons.append('still moving: %.1f mm over last %.0f s'
-                               % (drift, stability.span_s()))
+                               % (drift, stability.span_s(index)))
         rows.append((lighthouse, reasons, gauge))
 
     passed = bool(rows) and all(not reasons for _, reasons, _ in rows)

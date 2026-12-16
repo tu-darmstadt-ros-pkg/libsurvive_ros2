@@ -7,7 +7,9 @@
 # localization. Name the child frames so they do not clash with frames the robot already
 # publishes: an entry `tracker -> base_link` gives base_link a second parent as soon as
 # both trees are combined (e.g. odom -> base_link from odometry), which TF does not allow.
-# Use names like `lighthouse/base_link` instead.
+# Use names like `lighthouse/base_link` instead, and one frame per tracker even when two
+# trackers sit on the same link (e.g. lighthouse/LHR-AAAA/base_link and
+# lighthouse/LHR-BBBB/base_link), since each gives its own estimate of that link.
 #
 # IMPORTANT -- direction of every transform below:
 #   libsurvive already publishes  <world frame> -> <tracker serial>.

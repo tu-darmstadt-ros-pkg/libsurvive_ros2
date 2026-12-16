@@ -439,6 +439,51 @@ def find_replay(explicit):
     return shutil.which('libsurvive_replay')
 
 
+# libsurvive options that select files, inputs or the calibration mode. A replay sets these
+# itself; taken from a session manifest they could, e.g., point -c at the installed calibration,
+# which libsurvive then overwrites on exit. Keep in sync between the replay scripts.
+UNSAFE_REPLAY_OPTIONS = {
+    'configfile', 'init-configfile', 'record', 'record-stdout', 'usbmon-record', 'playback',
+    'playback-factor', 'playback-start-time', 'playback-time', 'disable-calibrate',
+    'force-calibrate', 'h', 'm',
+}
+SHORT_OPTIONS = {'c': 'configfile', 'p': 'poser', 'l': 'lighthousecount', 'v': 'v'}
+
+
+def replay_safe_flags(flags):
+    """
+    Split libsurvive flags into (kept, dropped), parsing them the way libsurvive does.
+
+    An option is `--name` or a short form such as `-c`; it takes the next token as its value
+    unless that is the last token or another option (a token starting with '-' that is not a
+    number).
+    """
+    tokens = flags.split()
+    kept, dropped, i = [], [], 0
+    while i < len(tokens):
+        token = tokens[i]
+        if not token.startswith('-') or len(token) < 2:
+            dropped.append(token)
+            i += 1
+            continue
+        name = token[2:] if token.startswith('--') else SHORT_OPTIONS.get(token[1], token[1])
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        has_value = nxt is not None and not (nxt.startswith('-') and not _is_number(nxt))
+        group = tokens[i:i + 2] if has_value else [token]
+        bare = name[3:] if name.startswith('no-') else name
+        (dropped if bare in UNSAFE_REPLAY_OPTIONS else kept).extend(group)
+        i += len(group)
+    return ' '.join(kept), ' '.join(dropped)
+
+
+def _is_number(token):
+    try:
+        float(token)
+        return True
+    except ValueError:
+        return False
+
+
 def collect_session(args, sink):
     """Robot tree from the session's bag, tracker poses from a replay of its raw recording."""
     session = args.session
@@ -459,7 +504,11 @@ def collect_session(args, sink):
         manifest_path = os.path.join(session, 'manifest.yaml')
         if os.path.isfile(manifest_path):
             with open(manifest_path) as handle:
-                flags += ' ' + ((yaml.safe_load(handle) or {}).get('driver_args') or '')
+                kept, dropped = replay_safe_flags(
+                    (yaml.safe_load(handle) or {}).get('driver_args') or '')
+            if dropped:
+                print('  ignoring manifest driver_args that a replay must not take: %s' % dropped)
+            flags += ' ' + kept
         print('  replaying session.rec against %s with %s ...' % (args.calibration, flags))
         with open(poses, 'w') as out, open(poses + '.log', 'w') as log:
             subprocess.run([replay, '--playback', os.path.join(session, 'session.rec'),
@@ -869,19 +918,32 @@ def yaml_entry(serial, frame, tracker_t_link):
     }
 
 
+def measurement_frame(prefix, serial, link):
+    """
+    Name the frame a tracker's estimate of `link` is published as in robot_frames.yaml.
+
+    It must be unique per tracker: two chassis trackers both pointing at base_link would give
+    that frame two parents, which TF does not allow.
+    """
+    return '%s%s/%s' % (prefix, serial, link)
+
+
 def report(x, ys, gripper, bases, observations, args):
     mounts = [(gripper, args.tool_frame, x)] + [(ref, args.base_frame, ys[ref]) for ref in bases]
 
-    print('\nMounts (tracker -> link): paste under `trackers:` in robot_frames.yaml')
+    print('\nMounts (tracker -> link): paste under `trackers:` in robot_frames.yaml; each tracker '
+          'gets its own frame')
     for serial, frame, pose in mounts:
-        print('  %-14s -> %-14s %s' % (serial, frame, format_pose(pose)))
+        frame_name = measurement_frame(args.frame_prefix, serial, frame)
+        print('  %-14s -> %-30s %s' % (serial, frame_name, format_pose(pose)))
     print('\nURDF fixed joints (link -> tracker):')
     for serial, frame, pose in mounts:
         joint = urdf_joint(frame, serial, invert(pose))
         print('\n'.join('  ' + line for line in joint.split('\n')))
 
     document = {
-        'trackers': [yaml_entry(serial, frame, pose) for serial, frame, pose in mounts],
+        'trackers': [yaml_entry(serial, measurement_frame(args.frame_prefix, serial, frame), pose)
+                     for serial, frame, pose in mounts],
         'urdf': '\n'.join(urdf_joint(frame, serial, invert(pose))
                           for serial, frame, pose in mounts),
         'quality': {
@@ -1013,6 +1075,9 @@ def parse_args(argv):
                         help='robot link the chassis trackers are bolted to')
     frames.add_argument('--tool-frame', default='arm_end_link',
                         help='robot link the gripper tracker is bolted to')
+    frames.add_argument('--frame-prefix', default='lighthouse/',
+                        help='prefix of the per-tracker frames written for robot_frames.yaml, '
+                             'e.g. lighthouse/LHR-AAAA/base_link')
     tuning = parser.add_argument_group('pause detection')
     tuning.add_argument('--rate', type=float, default=20.0, help='sampling rate [Hz]')
     tuning.add_argument('--max-age', type=float, default=0.25,
