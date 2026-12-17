@@ -28,6 +28,8 @@ whole. Only filter tuning options are kept, and only with numeric values, so no 
 ever name a file. record_session uses the same check to refuse such flags up front.
 """
 
+import re
+
 # Tracking filter tuning in the pinned libsurvive: the Kalman tracker (survive_kalman_tracker.c),
 # the motion detector (survive_sensor_activations.c) and the poser's sensor time window.
 ALLOWED_OPTIONS = {'time-window', 'min-report-time', 'use-raw-obs'}
@@ -39,6 +41,8 @@ ALLOWED_PREFIXES = (
 
 def is_filter_option(name):
     """Return True for a libsurvive option name (without dashes) that only tunes the filter."""
+    if not re.fullmatch(r'[a-z0-9-]+', name):
+        return False
     bare = name[3:] if name.startswith('no-') else name
     return bare in ALLOWED_OPTIONS or bare.startswith(ALLOWED_PREFIXES)
 
