@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build_and_test:
+    name: ${{ matrix.ros_distro }}
+    runs-on: ubuntu-latest
+    container: ros:${{ matrix.ros_distro }}-ros-base
+    strategy:
+      fail-fast: false
+      matrix:
+        ros_distro: [jazzy, lyrical]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src/libsurvive_ros2
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          # libsurvive's own build dependencies (the README lists the same packages)
+          apt-get install -y --no-install-recommends git build-essential cmake \
+            freeglut3-dev liblapacke-dev libopenblas-dev libpcap-dev libusb-1.0-0-dev \
+            libx11-dev zlib1g-dev
+          rosdep update --rosdistro "$ROS_DISTRO"
+          # Run-time only dependencies (rosbridge, foxglove, ...) are not needed to build and
+          # test, and are not always released for a new distribution yet.
+          rosdep install --from-paths src --ignore-src -y --rosdistro "$ROS_DISTRO" \
+            --dependency-types build --dependency-types buildtool \
+            --dependency-types build_export --dependency-types test
+
+      - name: Build
+        run: |
+          source /opt/ros/$ROS_DISTRO/setup.bash
+          colcon build --packages-select libsurvive_ros2 --event-handlers console_direct+ \
+            --cmake-args -DBUILD_TESTING=ON
+
+      - name: Test
+        run: |
+          source /opt/ros/$ROS_DISTRO/setup.bash
+          colcon test --packages-select libsurvive_ros2 --event-handlers console_direct+
+          colcon test-result --verbose
