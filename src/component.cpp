@@ -27,8 +27,8 @@
 // Other
 #include "libsurvive_ros2/component.hpp"
 #include "rclcpp_components/register_node_macro.hpp"
-#include "tf2/LinearMath/Quaternion.h"
-#include "tf2/LinearMath/Vector3.h"
+#include "tf2/LinearMath/Quaternion.hpp"
+#include "tf2/LinearMath/Vector3.hpp"
 
 
 // Scale factor to move from G to m/s^2.

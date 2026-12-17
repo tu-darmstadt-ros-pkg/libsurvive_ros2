@@ -61,14 +61,13 @@ import sys
 import threading
 import time
 
+from driver_flags import replay_safe_flags
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 import yaml
-
-from driver_flags import replay_safe_flags
 
 PHASE_TOPIC = '/recording/phase'
 HOLD_SECONDS = 5.0
@@ -225,6 +224,8 @@ def rec_visibility(rec_path, window_s=3.0):
 
 
 class Session(Node):
+    """Publishes the current recording phase and counts the tracker poses seen on /tf."""
+
     def __init__(self):
         super().__init__('record_session')
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
@@ -289,7 +290,7 @@ def visibility_check(rec_path, expected, node):
     print(f'  distinct sensors seen per base station channel, last 3 s (rec t={latest:.1f}):')
     print('    tracker        ' + ''.join(f'  ch{c:>2}' for c in channels) + '   good stations')
     ok = True
-    good_by_channel = {c: 0 for c in channels}
+    good_by_channel = dict.fromkeys(channels, 0)
     for tr in trackers:
         row = f'    {tr:14s} '
         good = 0

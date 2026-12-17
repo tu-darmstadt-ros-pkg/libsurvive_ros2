@@ -19,7 +19,7 @@
 # THE SOFTWARE.
 
 # Declare the minimum cmake version
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.10)
 
 # Set the project name
 project(libsurvive_ros2)
@@ -78,14 +78,15 @@ target_link_directories(libsurvive_ros2_component PUBLIC
 target_link_libraries(libsurvive_ros2_component -lsurvive)
 target_compile_definitions(libsurvive_ros2_component
   PRIVATE "COMPOSITION_BUILDING_DLL")
-ament_target_dependencies(libsurvive_ros2_component
-  rclcpp
-  rclcpp_components
-  diagnostic_msgs
-  geometry_msgs
-  sensor_msgs
-  tf2
-  tf2_ros)
+# Imported targets instead of ament_target_dependencies, which Lyrical no longer provides.
+target_link_libraries(libsurvive_ros2_component
+  rclcpp::rclcpp
+  rclcpp_components::component
+  ${diagnostic_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
+  tf2::tf2
+  tf2_ros::tf2_ros)
 rclcpp_components_register_nodes(libsurvive_ros2_component "libsurvive_ros2::Component")
 
 # Export the library path because the package installs libraries without exporting them
@@ -99,7 +100,7 @@ add_executable(libsurvive_ros2_node
   src/node.cpp)
 target_link_libraries(libsurvive_ros2_node
   libsurvive_ros2_component)
-ament_target_dependencies(libsurvive_ros2_node rclcpp)
+target_link_libraries(libsurvive_ros2_node rclcpp::rclcpp)
 
 # Offline replay tool (used by scripts/calibrate_from_recording.py), run as
 # `ros2 run libsurvive_ros2 libsurvive_replay`
