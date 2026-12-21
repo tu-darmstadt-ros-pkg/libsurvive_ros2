@@ -1,0 +1,53 @@
+# Describes where each tracker sits on the robot. Used by
+# launch/libsurvive_ros2_frames.launch.py -- see the README section
+# "Tracker frames on the robot" for the full explanation.
+#
+# This builds a SEPARATE tf tree under /<namespace>/tf, next to the robot's own /tf. It is
+# for measuring and comparing (tracker vs. odometry/SLAM/forward kinematics), not for
+# localization. Name the child frames so they do not clash with frames the robot already
+# publishes: an entry `tracker -> base_link` gives base_link a second parent as soon as
+# both trees are combined (e.g. odom -> base_link from odometry), which TF does not allow.
+# Use names like `lighthouse/base_link` instead, and one frame per tracker even when two
+# trackers sit on the same link (e.g. lighthouse/LHR-AAAA/base_link and
+# lighthouse/LHR-BBBB/base_link), since each gives its own estimate of that link.
+#
+# IMPORTANT -- direction of every transform below:
+#   libsurvive already publishes  <world frame> -> <tracker serial>.
+#   TF only allows one parent per frame, so every entry here MUST be written as
+#       <tracker serial>  (parent)  ->  <your robot frame>  (child)
+#   Publishing it the other way round gives the tracker serial frame two parents
+#   (libsurvive's own publisher, and this one) and TF quietly picks whichever update
+#   arrived last -- your tracker's pose then flickers between two disagreeing values.
+#   If you only know the mounting offset the other way round (e.g. a CAD/URDF-style
+#   "base_link to tracker mount" transform), set `invert: true` on that entry and give
+#   the transform exactly as you have it; it is inverted for you before publishing.
+
+# Optional: gives <tracking_frame> a parent inside this separate tree, e.g. a fixed offset to a
+# surveyed room frame. Leave commented out while you only care about relative poses between
+# trackers (base <-> gripper, etc.) -- <tracking_frame> then stays the root of this tree.
+# Direction is the ordinary TF convention: parent_frame -> child_frame (= <tracking_frame>).
+# world_transform:
+#   parent_frame: lighthouse/room
+#   child_frame: libsurvive_world       # must match `tracking_frame` below
+#   xyz: [0.0, 0.0, 0.0]                 # metres
+#   rpy: [0.0, 0.0, 0.0]                 # radians; ignored if `quaternion` is given
+#   # quaternion: [0.0, 0.0, 0.0, 1.0]   # [x, y, z, w], alternative to rpy
+
+# Must match the driver's `tracking_frame` parameter (see libsurvive_ros2.launch.py);
+# only used to sanity check world_transform.child_frame above.
+tracking_frame: libsurvive_world
+
+# One entry per tracker. Find each serial (e.g. LHR-804A1B3A) from the `cfg` topic, from
+# `ros2 topic echo /tf` while the driver is running, or from
+# `ros2 run libsurvive_ros2 measure_accuracy --duration 10`.
+trackers: []
+  # - serial: LHR-804A1B3A
+  #   frame: lighthouse/base_link   # the robot frame this tracker is bolted to
+  #   xyz: [0.0, 0.0, -0.05]         # tracker -> frame, metres
+  #   rpy: [0.0, 0.0, 0.0]           # tracker -> frame, radians
+  #
+  # - serial: LHR-XXXXXXXX
+  #   frame: lighthouse/arm_end_link
+  #   xyz: [0.02, 0.0, 0.0]          # this is arm_end_link -> tracker (e.g. from CAD),
+  #   rpy: [0.0, 0.0, 3.14159265]    # so it needs inverting before publishing:
+  #   invert: true
