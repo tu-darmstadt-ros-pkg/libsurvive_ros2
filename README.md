@@ -1,80 +1,92 @@
 # libsurvive_ros2
-**A Steam-free driver for republishing Lighthouse 1.0 and 2.0 pose and sensor data to ROS2**
+**A Steam-free ROS 2 driver for HTC Vive / SteamVR Lighthouse 1.0 and 2.0 trackers**
 
-This is a lightweight ROS2 wrapper around the [libsurvive](https://github.com/cntools/libsurvive) project, which provides a set of drivers for 6DoF rigid body tracking using SteamVR 1.0 and 2.0 hardware. It also listens for inertial, button, configuration and device connection events, and forwards these to various topics.
+This package wraps [libsurvive](https://github.com/cntools/libsurvive), an open-source driver for
+SteamVR tracking hardware, and publishes the tracker poses and sensor data to ROS 2. With a good
+base station calibration the trackers give positions to a few millimetres, which makes them a
+cost-effective ground truth for robots.
 
-This hardware is particularly useful to robotics projects, because it provides a cost effective method of obtaining ground truth with a positional accuracy typically in the sub-centimeter, sub-degree range. The final accuracy of course depends on the tracking volume, base station number and placement and level of occlusion, as well as calibration quality.
+Besides the driver, the package has tools for the whole workflow: calibrating the base stations
+(live or from a recording), checking tracking quality, tuning the filter, and calibrating where
+the trackers are mounted on a robot.
 
-The driver in this repo is largely based on the ROS1 driver [here](https://github.com/cntools/libsurvive/tree/master/tools/ros_publisher). It has been migrated to ROS2, and refactored slightly -- we use a thread to manage the blocking interaction with libsurvive, so that it doesn't lock the ROS2 callback queue and prevent messages from propagating correctly.
+The build downloads and compiles a fixed libsurvive version (pinned in `CMakeLists.txt`) with
+one patch applied, so you never need to install libsurvive yourself.
 
-When you build this code `cmake` will checkout and build the latest stable release of `libsurvive` and link against this library for you. This is to avoid having to discover it through pkg-config, and ensures that you are using a version that has been tested and is known to work well with ROS2.
+Supported ROS 2 distributions: **Jazzy** (Ubuntu 24.04) and **Lyrical** (Ubuntu 26.04).
 
-Progress:
+# Quick start
 
-- [x] code ported
-- [x] documentation added
-- [x] foxglove example
-- [x] test imu callback
-- [x] test connect callback
-- [x] fix timestamp errors
-- [x] fix button callback (only works on Tracker 2.0 wirelessly via watchman)
-- [x] add linting checks (nice to have)
-- [ ] add unit tests
-- [ ] fix composable node (not a functional blocker right now)
-- [ ] convert to lifecycle node (nice to have)
-- [x] CI on GitHub Actions for Jazzy and Lyrical
+1. [Install](#installation) the udev rules and build the package.
+2. Calibrate the base stations once (takes a few minutes of moving the trackers around):
+   ```sh
+   ros2 run libsurvive_ros2 calibrate_lighthouses
+   ```
+3. Start the driver; the tracker poses appear on `/tf`:
+   ```sh
+   ros2 launch libsurvive_ros2 libsurvive_ros2.launch.py
+   ```
 
-# Installation instructions
+Which tool for what:
 
-Supported ROS 2 distributions are Jazzy (Ubuntu 24.04) and Lyrical (Ubuntu 26.04). CI builds and tests both.
+| I want to ... | Use | Section |
+|---|---|---|
+| calibrate the base stations the first time | `calibrate_lighthouses` | [Base station calibration](#base-station-calibration) |
+| recalibrate repeatably and score the result | `record_session` + `calibrate_from_recording` | [Calibrating from a recording](#calibrating-from-a-recording) |
+| see where to stand while calibrating | `coverage_viz` + RViz | [Seeing where to stand](#seeing-where-to-stand-during-calibration-rviz) |
+| check how consistent the tracking is | `measure_accuracy` | [Measuring tracking consistency](#measuring-tracking-consistency) |
+| reduce noise on a vibrating robot | `filter_profile:=high_vibration` | [Filter tuning](#filter-tuning) |
+| find where the trackers sit on the robot | `calibrate_tracker_mounts` | [Calibrating where the trackers sit](#calibrating-where-the-trackers-sit-on-the-robot) |
+| get the robot's frames next to the trackers | `libsurvive_ros2_frames.launch.py` | [Tracker frames on the robot](#tracker-frames-on-the-robot) |
 
-Before you do anything, you will need to install these udev rules and reload the subsystem.
+# Installation
 
-```
+Install libsurvive's udev rules, so the trackers and dongles can be used without root, then
+replug them:
+
+```sh
 sudo curl -fsSL https://raw.githubusercontent.com/cntools/libsurvive/master/useful_files/81-vive.rules \
     -o /etc/udev/rules.d/81-vive.rules
-sudo udevadm control --reload-rules && udevadm trigger
+sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-## Build and test
-
-You'll need ROS 2 installed: https://docs.ros.org/en/jazzy/Installation.html
-
-You'll also need libsurvive's build dependencies:
+Install [ROS 2](https://docs.ros.org/en/jazzy/Installation.html) and libsurvive's build
+dependencies:
 
 ```sh
-sudo apt-get install build-essential \
-    cmake \
-    freeglut3-dev \
-    liblapacke-dev \
-    libopenblas-dev \
-    libpcap-dev \
-    libusb-1.0-0-dev \
-    libx11-dev \
-    zlib1g-dev
+sudo apt-get install build-essential cmake freeglut3-dev liblapacke-dev libopenblas-dev \
+    libpcap-dev libusb-1.0-0-dev libx11-dev zlib1g-dev
 ```
 
-Finally source ROS2, create a workspace, checkout, compile and test:
+Then build it in a workspace (replace `jazzy` with `lyrical` on Ubuntu 26.04):
 
 ```sh
-$ mkdir ~/ros2_ws/src
-$ cd  ~/ros2_ws/src
-$ git clone https://github.com/asymingt/libsurvive_ros2.git
-$ cd ..
-$ rosdep update
-$ rosdep install --from-paths src --ignore-src -r -y
-$ colcon build
-$ colcon test  # optional, to test the package
-$ source install/setup.bash
+source /opt/ros/jazzy/setup.bash
+mkdir -p ~/ros2_ws/src && cd ~/ros2_ws/src
+git clone https://github.com/tu-darmstadt-ros-pkg/libsurvive_ros2.git
+cd ~/ros2_ws
+rosdep update
+rosdep install --from-paths src --ignore-src -r -y
+colcon build --packages-select libsurvive_ros2
+source install/setup.bash
 ```
 
-# Running the code
+The first build takes a few minutes because it also compiles libsurvive. To run the tests, build
+with `--cmake-args -DBUILD_TESTING=ON`, then run `colcon test --packages-select libsurvive_ros2`
+and `colcon test-result --verbose`.
 
-To run the driver:
+# Running the driver
 
 ```sh
-$ ros2 launch libsurvive_ros2 libsurvive_ros2.launch.py rosbridge:=true
+ros2 launch libsurvive_ros2 libsurvive_ros2.launch.py
 ```
+
+It publishes:
+
+- `/tf` -- `libsurvive_world -> <tracker serial>` for every tracker, e.g. `LHR-804A1B3A`.
+- `/tf_static` -- `libsurvive_world -> <base station serial>`, e.g. `LHB-44307EAA`.
+- `/libsurvive/imu`, `/libsurvive/velocity`, `/libsurvive/joy` (buttons) and `/libsurvive/cfg`
+  (device configuration), in the namespace set by `namespace`.
 
 `libsurvive_ros2.launch.py` takes these launch arguments:
 
@@ -405,18 +417,19 @@ allows one parent per frame, so every entry is `<tracker serial> (parent) -> <yo
 
 # Example visualization with Foxglove
 
-After launch the stack (with `rosbridge:=true`), navigate to [this Foxglove link](https://studio.foxglove.dev/?ds=rosbridge-websocket&ds.url=ws%3A%2F%2Flocalhost%3A9090
-) and you should see the data streaming:
+Start the driver with `rosbridge:=true`, open [this Foxglove link](https://studio.foxglove.dev/?ds=rosbridge-websocket&ds.url=ws%3A%2F%2Flocalhost%3A9090)
+and you should see the data streaming (`foxbridge:=true` starts a `foxglove_bridge` on port 8765
+instead):
 
 ![alt text](doc/foxglove.png)
 
-Now move the tracker around and you should see its corresponding transform move around inn the user interface.
+Now move the tracker around and you should see its corresponding transform move around in the user interface.
 
 # Common questions
 
-- **I don't see any data streaming** Examine the console log. If you see a LIBUSB error, chances are high that you haven't installed the udev rules.
+- **I don't see any data streaming** Examine the console log. If you see a LIBUSB error, chances are high that you haven't installed the udev rules or haven't replugged the devices since.
 
-- **How do I configure this for my specific tracker ID?** There's no need -- the libsurvive driver will enumerate all devices, query their ID and publish this ID as the transform name using the TF2 standard topic `/tf`. Base station positions change less frequently, and so they are published at a lowe rate on `/tf_static`.
+- **How do I configure this for my specific tracker ID?** There's no need -- the libsurvive driver will enumerate all devices, query their ID and publish this ID as the transform name using the TF2 standard topic `/tf`. Base station positions change less frequently, and so they are published at a lower rate on `/tf_static`.
 
 - **The base stations locations are not where I'd expect them to be** -- The calibration phase of libsurvive works out the relative location of the base stations. It has no idea of their orientation with respect to the room. To fix this, you will need to write your own static transform broadcaster to provide the relationship between your world frame and the `libsurvive_world` frame.
 
