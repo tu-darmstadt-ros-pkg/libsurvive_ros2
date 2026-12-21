@@ -53,10 +53,9 @@ import shutil
 import subprocess
 import sys
 
+from driver_flags import replay_safe_flags
 import numpy as np
 import yaml
-
-from driver_flags import replay_safe_flags
 
 DEFAULT_CALIBRATION = os.path.expanduser('~/.config/libsurvive/lighthouse_calibration.json')
 DEFAULT_ARCHIVE = os.path.expanduser('~/.config/libsurvive/archive')

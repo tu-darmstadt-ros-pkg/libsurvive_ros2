@@ -87,12 +87,11 @@ import shutil
 import subprocess
 import sys
 
+from driver_flags import replay_safe_flags
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation, Slerp
 import yaml
-
-from driver_flags import replay_safe_flags
 
 AUTHORITY = 'calibrate_tracker_mounts'
 DEFAULT_OUTPUT = os.path.join(
